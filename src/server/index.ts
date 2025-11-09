@@ -182,6 +182,13 @@ export class Chat extends Server<Env> {
         if (taskTypeName && projectId) {
           await this.handleAddTaskType(taskTypeName, projectId, connection.id);
         }
+      } else if (parsed.command === "update_project") {
+        const projectId = parsed.args[0] ? parseInt(parsed.args[0]) : null;
+        const field = parsed.args[1] as string;
+        const value = parsed.args[2] as string;
+        if (projectId && field && value !== undefined) {
+          await this.handleUpdateProject(projectId, field, value, connection.id);
+        }
       }
       return;
     }
@@ -237,7 +244,7 @@ export class Chat extends Server<Env> {
         // Project with this slug already exists, send error message
         const errorMessage: ChatMessage = {
           id: nanoid(8),
-          content: `Project with name "${projectName}" already exists.`,
+          content: `Project with name ${projectName} already exists.`,
           user: "System",
           role: "assistant",
         };
@@ -264,7 +271,7 @@ export class Chat extends Server<Env> {
       // Send success message
       const successMessage: ChatMessage = {
         id: nanoid(8),
-        content: `Project "${projectName}" created successfully!`,
+        content: `Project ${projectName} created successfully!`,
         user: "System",
         role: "assistant",
       };
@@ -324,7 +331,7 @@ export class Chat extends Server<Env> {
         // Project not found
         const errorMessage: ChatMessage = {
           id: nanoid(8),
-          content: `Project "${projectName}" not found.`,
+          content: `Project ${projectName} not found.`,
           user: "System",
           role: "assistant",
         };
@@ -346,7 +353,7 @@ export class Chat extends Server<Env> {
       // Send success message
       const successMessage: ChatMessage = {
         id: nanoid(8),
-        content: `Project "${projectName}" deleted successfully!`,
+        content: `Project ${projectName} deleted successfully!`,
         user: "System",
         role: "assistant",
       };
@@ -455,7 +462,7 @@ export class Chat extends Server<Env> {
       const typeLabel = featureType.charAt(0).toUpperCase() + featureType.slice(1);
       const successMessage: ChatMessage = {
         id: nanoid(8),
-        content: `${typeLabel} "${featureTitle}" created successfully in project "${project.name}"!`,
+        content: `${typeLabel} ${featureTitle} created successfully in project ${project.name}!`,
         user: "System",
         role: "assistant",
       };
@@ -583,7 +590,7 @@ export class Chat extends Server<Env> {
 
         const successMessage: ChatMessage = {
           id: nanoid(8),
-          content: `Task type "${taskTypeName}" is already connected to project "${project.name}".`,
+          content: `Task type ${taskTypeName} is already connected to project ${project.name}.`,
           user: "System",
           role: "assistant",
         };
@@ -604,7 +611,7 @@ export class Chat extends Server<Env> {
         const createdMsg = taskTypes.length === 0 ? "created and " : "";
         const successMessage: ChatMessage = {
           id: nanoid(8),
-          content: `Task type "${taskTypeName}" ${createdMsg}connected to project "${project.name}"!`,
+          content: `Task type ${taskTypeName} ${createdMsg}connected to project ${project.name}!`,
           user: "System",
           role: "assistant",
         };
@@ -628,6 +635,137 @@ export class Chat extends Server<Env> {
       const errorMessage: ChatMessage = {
         id: nanoid(8),
         content: `Failed to add task type: ${error instanceof Error ? error.message : "Unknown error"}`,
+        user: "System",
+        role: "assistant",
+      };
+      this.broadcastMessage({
+        type: "add",
+        ...errorMessage,
+      });
+      this.saveMessage(errorMessage);
+    }
+  }
+
+  async handleUpdateProject(
+    projectId: number,
+    field: string,
+    value: string,
+    connectionId: string
+  ) {
+    try {
+      // Find the project
+      const projects = await this.db
+        .select()
+        .from(projectsTable)
+        .where(eq(projectsTable.id, projectId))
+        .limit(1);
+
+      if (projects.length === 0) {
+        const errorMessage: ChatMessage = {
+          id: nanoid(8),
+          content: `Project with ID ${projectId} not found.`,
+          user: "System",
+          role: "assistant",
+        };
+        this.broadcastMessage({
+          type: "add",
+          ...errorMessage,
+        });
+        this.saveMessage(errorMessage);
+        return;
+      }
+
+      const project = projects[0];
+
+      // Update the field
+      let updateData: any = {
+        updated_at: new Date(),
+      };
+
+      if (field === "name") {
+        // Generate new slug from name
+        const slug = value
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        
+        // Check if slug already exists for this tenant
+        const existingProjects = await this.db
+          .select()
+          .from(projectsTable)
+          .where(
+            and(
+              eq(projectsTable.tenant_id, project.tenant_id),
+              eq(projectsTable.slug, slug)
+            )
+          )
+          .limit(1);
+
+        if (existingProjects.length > 0 && existingProjects[0].id !== projectId) {
+          const errorMessage: ChatMessage = {
+            id: nanoid(8),
+            content: `Project with name ${value} already exists.`,
+            user: "System",
+            role: "assistant",
+          };
+          this.broadcastMessage({
+            type: "add",
+            ...errorMessage,
+          });
+          this.saveMessage(errorMessage);
+          return;
+        }
+
+        updateData.name = value;
+        updateData.slug = slug;
+      } else if (field === "description") {
+        updateData.description = value;
+      } else {
+        const errorMessage: ChatMessage = {
+          id: nanoid(8),
+          content: `Invalid field: ${field}. Only "name" and "description" can be updated.`,
+          user: "System",
+          role: "assistant",
+        };
+        this.broadcastMessage({
+          type: "add",
+          ...errorMessage,
+        });
+        this.saveMessage(errorMessage);
+        return;
+      }
+
+      // Update the project
+      await this.db
+        .update(projectsTable)
+        .set(updateData)
+        .where(eq(projectsTable.id, projectId));
+
+      // Send success message
+      const fieldLabel = field === "name" ? "Name" : "Description";
+      const successMessage: ChatMessage = {
+        id: nanoid(8),
+        content: `Project ${fieldLabel.toLowerCase()} updated successfully!`,
+        user: "System",
+        role: "assistant",
+      };
+      this.broadcastMessage({
+        type: "add",
+        ...successMessage,
+      });
+      this.saveMessage(successMessage);
+
+      // Broadcast updated database state to all connections
+      const dbState = await this.fetchDatabaseState();
+      this.broadcastMessage({
+        type: "db_sync",
+        data: dbState,
+      });
+    } catch (error) {
+      console.error("Error updating project:", error);
+      const errorMessage: ChatMessage = {
+        id: nanoid(8),
+        content: `Failed to update project: ${error instanceof Error ? error.message : "Unknown error"}`,
         user: "System",
         role: "assistant",
       };

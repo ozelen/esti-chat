@@ -1,5 +1,5 @@
-import React, { useMemo } from "react";
-import { useSelector } from "react-redux";
+import React, { useMemo, useState } from "react";
+import { useSelector, useDispatch } from "react-redux";
 import {
   Box,
   Typography,
@@ -10,28 +10,94 @@ import {
   Accordion,
   AccordionSummary,
   AccordionDetails,
+  TextField,
 } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
+import EditIcon from "@mui/icons-material/Edit";
+import SaveIcon from "@mui/icons-material/Save";
+import CancelIcon from "@mui/icons-material/Cancel";
+import { usePartySocket } from "partysocket/react";
 import { RootState } from "../store";
 import { useSelection } from "../contexts/SelectionContext";
-import type { Project, Feature } from "../../shared";
+import { projectsSlice } from "../store/slices/projectsSlice";
+import type { Project, Feature, Message } from "../../shared";
 
 interface ProjectDetailsProps {
   project: Project;
   onBack: () => void;
+  room: string;
 }
 
-export function ProjectDetails({ project, onBack }: ProjectDetailsProps) {
+export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
   const tenants = useSelector((state: RootState) => state.tenants.entities);
   const features = useSelector((state: RootState) => state.features.entities);
   const projectTaskTypes = useSelector((state: RootState) => state.projectTaskTypes.entities);
   const taskTypes = useSelector((state: RootState) => state.taskTypes.entities);
+  const dispatch = useDispatch();
   const { setSelectedProject, setSelectedFeature, selectedFeature } = useSelection();
   // Track which epics should stay expanded (separate from selection)
   const [expandedEpics, setExpandedEpics] = React.useState<Set<number>>(new Set());
   // Track which stories should stay expanded (separate from selection)
   const [expandedStories, setExpandedStories] = React.useState<Set<number>>(new Set());
+  
+  // Edit state
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [isEditingDescription, setIsEditingDescription] = useState(false);
+  const [editedName, setEditedName] = useState(project.name);
+  const [editedDescription, setEditedDescription] = useState(project.description || "");
+  
+  // Get socket from room
+  const socket = usePartySocket({
+    party: "chat",
+    room: room || "default",
+  });
+  
+  // Update local state when project changes
+  React.useEffect(() => {
+    setEditedName(project.name);
+    setEditedDescription(project.description || "");
+  }, [project.name, project.description]);
+  
+  // Handle save name
+  const handleSaveName = () => {
+    if (editedName.trim() && editedName !== project.name) {
+      socket.send(
+        JSON.stringify({
+          type: "command",
+          command: "update_project",
+          args: [project.id.toString(), "name", editedName.trim()],
+        } satisfies Message)
+      );
+    }
+    setIsEditingName(false);
+  };
+  
+  // Handle cancel name edit
+  const handleCancelName = () => {
+    setEditedName(project.name);
+    setIsEditingName(false);
+  };
+  
+  // Handle save description
+  const handleSaveDescription = () => {
+    if (editedDescription !== (project.description || "")) {
+      socket.send(
+        JSON.stringify({
+          type: "command",
+          command: "update_project",
+          args: [project.id.toString(), "description", editedDescription],
+        } satisfies Message)
+      );
+    }
+    setIsEditingDescription(false);
+  };
+  
+  // Handle cancel description edit
+  const handleCancelDescription = () => {
+    setEditedDescription(project.description || "");
+    setIsEditingDescription(false);
+  };
 
   // Update context when project changes
   React.useEffect(() => {
@@ -288,9 +354,44 @@ export function ProjectDetails({ project, onBack }: ProjectDetailsProps) {
         {/* Project Name */}
         <Box sx={{ mb: 3 }}>
           <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2 }}>
-            <Typography variant="h5" component="h2" sx={{ flex: 1 }}>
-              {project.name}
-            </Typography>
+            {isEditingName ? (
+              <Box sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1 }}>
+                <TextField
+                  value={editedName}
+                  onChange={(e) => setEditedName(e.target.value)}
+                  variant="outlined"
+                  size="small"
+                  fullWidth
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      handleSaveName();
+                    } else if (e.key === "Escape") {
+                      handleCancelName();
+                    }
+                  }}
+                />
+                <IconButton onClick={handleSaveName} color="primary" size="small">
+                  <SaveIcon />
+                </IconButton>
+                <IconButton onClick={handleCancelName} size="small">
+                  <CancelIcon />
+                </IconButton>
+              </Box>
+            ) : (
+              <>
+                <Typography variant="h5" component="h2" sx={{ flex: 1 }}>
+                  {project.name}
+                </Typography>
+                <IconButton
+                  onClick={() => setIsEditingName(true)}
+                  size="small"
+                  sx={{ ml: 1 }}
+                >
+                  <EditIcon fontSize="small" />
+                </IconButton>
+              </>
+            )}
             <Chip
               label={tenant ? tenant.name : `Tenant ${project.tenant_id}`}
               color="primary"
@@ -306,37 +407,71 @@ export function ProjectDetails({ project, onBack }: ProjectDetailsProps) {
 
         <Divider sx={{ my: 3 }} />
 
-        {/* Project Information */}
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 3 }}>
+        {/* Project Information - Two Column Layout */}
+        <Box sx={{ display: "grid", gridTemplateColumns: { xs: "1fr", sm: "1fr 1fr" }, gap: 2 }}>
           {/* Slug */}
           <Box>
-            <Typography variant="subtitle2" color="text.secondary" gutterBottom>
+            <Typography variant="caption" color="text.secondary" display="block" gutterBottom>
               Slug
             </Typography>
-            <Typography variant="body1">{project.slug}</Typography>
+            <Typography variant="body2">{project.slug}</Typography>
           </Box>
 
           {/* Description */}
           <Box>
-            <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-              Description
-            </Typography>
-            <Typography variant="body1">
-              {project.description || "No description provided"}
-            </Typography>
+            <Box sx={{ display: "flex", alignItems: "center", justifyContent: "space-between", mb: 0.5 }}>
+              <Typography variant="caption" color="text.secondary" display="block">
+                Description
+              </Typography>
+              {!isEditingDescription && (
+                <IconButton
+                  onClick={() => setIsEditingDescription(true)}
+                  size="small"
+                  sx={{ ml: 1 }}
+                >
+                  <EditIcon fontSize="small" />
+                </IconButton>
+              )}
+            </Box>
+            {isEditingDescription ? (
+              <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                <TextField
+                  value={editedDescription}
+                  onChange={(e) => setEditedDescription(e.target.value)}
+                  variant="outlined"
+                  size="small"
+                  multiline
+                  rows={3}
+                  fullWidth
+                  autoFocus
+                />
+                <Box sx={{ display: "flex", gap: 1, justifyContent: "flex-end" }}>
+                  <IconButton onClick={handleSaveDescription} color="primary" size="small">
+                    <SaveIcon />
+                  </IconButton>
+                  <IconButton onClick={handleCancelDescription} size="small">
+                    <CancelIcon />
+                  </IconButton>
+                </Box>
+              </Box>
+            ) : (
+              <Typography variant="body2">
+                {project.description || "No description provided"}
+              </Typography>
+            )}
           </Box>
 
           {/* Connected Task Types */}
-          <Box>
-            <Typography variant="subtitle2" color="text.secondary" gutterBottom>
+          <Box sx={{ gridColumn: { xs: "1", sm: "1 / -1" } }}>
+            <Typography variant="caption" color="text.secondary" display="block" gutterBottom>
               Task Types
             </Typography>
             {connectedTaskTypes.length === 0 ? (
-              <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic" }}>
+              <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic", fontSize: "0.875rem" }}>
                 No task types connected. Use /add_task_type to connect one.
               </Typography>
             ) : (
-              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: 1 }}>
+              <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap", mt: 0.5 }}>
                 {connectedTaskTypes.map(({ taskType }) => (
                   <Chip
                     key={taskType.id}
@@ -350,32 +485,32 @@ export function ProjectDetails({ project, onBack }: ProjectDetailsProps) {
             )}
           </Box>
 
-          {/* Dates */}
-          <Box sx={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
-            <Box>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Created
-              </Typography>
-              <Typography variant="body2">
-                {new Date(project.created_at).toLocaleString()}
-              </Typography>
-            </Box>
-            <Box>
-              <Typography variant="subtitle2" color="text.secondary" gutterBottom>
-                Last Updated
-              </Typography>
-              <Typography variant="body2">
-                {new Date(project.updated_at).toLocaleString()}
-              </Typography>
-            </Box>
+          {/* Created */}
+          <Box>
+            <Typography variant="caption" color="text.secondary" display="block" gutterBottom>
+              Created
+            </Typography>
+            <Typography variant="body2" sx={{ fontSize: "0.875rem" }}>
+              {new Date(project.created_at).toLocaleString()}
+            </Typography>
+          </Box>
+
+          {/* Last Updated */}
+          <Box>
+            <Typography variant="caption" color="text.secondary" display="block" gutterBottom>
+              Last Updated
+            </Typography>
+            <Typography variant="body2" sx={{ fontSize: "0.875rem" }}>
+              {new Date(project.updated_at).toLocaleString()}
+            </Typography>
           </Box>
 
           {/* Project ID */}
           <Box>
-            <Typography variant="subtitle2" color="text.secondary" gutterBottom>
+            <Typography variant="caption" color="text.secondary" display="block" gutterBottom>
               Project ID
             </Typography>
-            <Typography variant="body2" fontFamily="monospace">
+            <Typography variant="body2" fontFamily="monospace" sx={{ fontSize: "0.875rem" }}>
               {project.id}
             </Typography>
           </Box>

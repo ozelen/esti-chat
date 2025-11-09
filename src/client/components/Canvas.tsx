@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Box, Typography } from "@mui/material";
 import { useParams, useNavigate } from "react-router";
 import { ProjectList } from "./ProjectList";
@@ -24,14 +24,50 @@ export function Canvas() {
     return Object.values(projects).find((p) => p.slug === projectSlug) || null;
   }, [projectSlug, projects]);
 
-  // Sync URL params with context
+  // Track the project ID we're viewing (from the initially found project)
+  const [viewingProjectId, setViewingProjectId] = useState<number | null>(null);
+  
+  // When we find a project by slug, remember its ID
   useEffect(() => {
     if (project) {
-      setSelectedProject(project);
+      setViewingProjectId(project.id);
+    } else if (projectSlug) {
+      // If we have a slug but no project found, try to find by any means
+      // This handles the case where slug changed but we still want to find the project
+      const foundProject = Object.values(projects).find((p) => 
+        p.slug.toLowerCase() === projectSlug.toLowerCase()
+      );
+      if (foundProject) {
+        setViewingProjectId(foundProject.id);
+      }
+    }
+  }, [project, projectSlug, projects]);
+
+  // Get the project by ID (in case slug changed)
+  const projectById = useMemo(() => {
+    if (!viewingProjectId) return null;
+    return projects[viewingProjectId] || null;
+  }, [viewingProjectId, projects]);
+
+  // Update route when slug changes (e.g., after name edit)
+  useEffect(() => {
+    if (projectById && projectSlug && projectById.slug !== projectSlug) {
+      // Slug has changed, navigate to the new slug
+      navigate(`../${projectById.slug}`, { relative: "path", replace: true });
+    }
+  }, [projectById, projectSlug, navigate]);
+
+  // Use projectById if project by slug is not found (slug changed)
+  const displayProject = project || projectById;
+
+  // Sync URL params with context
+  useEffect(() => {
+    if (displayProject) {
+      setSelectedProject(displayProject);
     } else {
       setSelectedProject(null);
     }
-  }, [project, setSelectedProject]);
+  }, [displayProject, setSelectedProject]);
 
   useEffect(() => {
     if (featureId) {
@@ -65,8 +101,8 @@ export function Canvas() {
       }}
     >
       {projectSlug ? (
-        project ? (
-          <ProjectDetails project={project} onBack={handleBack} />
+        displayProject ? (
+          <ProjectDetails project={displayProject} onBack={handleBack} room={room || ""} />
         ) : (
           <Box
             sx={{
