@@ -198,3 +198,85 @@ export const qualityAttributeScenariosFeatureIsCriticalIdx = index("projects_qua
 );
 export const qualityAttributeScenariosPriorityIdx = index("projects_qualityattributescenario_priority_idx").on(qualityAttributeScenariosTable.priority);
 export const qualityAttributeScenariosTenantIdx = index("projects_qualityattributescenario_tenant_idx").on(qualityAttributeScenariosTable.tenant_id);
+
+// Changelog model
+export const changelogTable = sqliteTable("projects_changelog", {
+  id: text("id").primaryKey(), // UUID stored as text
+  tenant_id: int("tenant_id").notNull().references(() => tenantsTable.id, { onDelete: "cascade" }),
+  entity_type: text("entity_type").notNull(), // Project, Feature, User, etc.
+  entity_id: int("entity_id").notNull(),
+  by: text("by").notNull(), // username who made the change
+  revised_by: text("revised_by"), // username who changed status
+  status: text("status", { enum: ["new", "approved", "rejected", "reverted"] }).notNull().default("new"),
+  payload: text("payload").notNull().default("{}"), // JSON change delta stored as text
+  previous: text("previous").notNull().default("{}"), // JSON snapshot of previous version stored as text
+  created_at: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+  updated_at: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const changelogEntityIdx = index("projects_changelog_entity_idx").on(changelogTable.entity_type, changelogTable.entity_id);
+export const changelogStatusIdx = index("projects_changelog_status_idx").on(changelogTable.status);
+export const changelogTenantIdx = index("projects_changelog_tenant_idx").on(changelogTable.tenant_id);
+export const changelogByIdx = index("projects_changelog_by_idx").on(changelogTable.by);
+export const changelogCreatedAtIdx = index("projects_changelog_created_at_idx").on(changelogTable.created_at);
+
+// Architecture Agent Tables
+export const architecturalProblemsTable = sqliteTable("architectural_problems", {
+  id: int().primaryKey({ autoIncrement: true }),
+  project_id: int("project_id").notNull().references(() => projectsTable.id, { onDelete: "cascade" }),
+  context: text("context").notNull(), // Context of the problem
+  scope: text("scope").notNull(), // Scope of the problem
+  created_at: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+  updated_at: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const architecturalProblemsProjectIdx = index("architectural_problems_project_idx").on(architecturalProblemsTable.project_id);
+
+export const architecturalSolutionsTable = sqliteTable("architectural_solutions", {
+  id: int().primaryKey({ autoIncrement: true }),
+  problem_id: int("problem_id").notNull().references(() => architecturalProblemsTable.id, { onDelete: "cascade" }),
+  proposal: text("proposal").notNull(), // The proposed solution
+  status: text("status", { enum: ["new", "accepted", "rejected"] }).notNull().default("new"),
+  revised_by: text("revised_by"), // Username who changed status
+  created_at: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+  updated_at: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const architecturalSolutionsProblemIdx = index("architectural_solutions_problem_idx").on(architecturalSolutionsTable.problem_id);
+export const architecturalSolutionsStatusIdx = index("architectural_solutions_status_idx").on(architecturalSolutionsTable.status);
+
+export const architecturalClarificationsTable = sqliteTable("architectural_clarifications", {
+  id: int().primaryKey({ autoIncrement: true }),
+  problem_id: int("problem_id").notNull().references(() => architecturalProblemsTable.id, { onDelete: "cascade" }),
+  answered_by: text("answered_by").notNull(), // Username or "agent"
+  question: text("question").notNull(),
+  answer: text("answer").notNull(),
+  date: integer("date", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const architecturalClarificationsProblemIdx = index("architectural_clarifications_problem_idx").on(architecturalClarificationsTable.problem_id);
+
+export const architecturalDecisionsTable = sqliteTable("architectural_decisions", {
+  id: int().primaryKey({ autoIncrement: true }),
+  project_id: int("project_id").notNull().references(() => projectsTable.id, { onDelete: "cascade" }),
+  tag: text("tag").notNull().unique(), // A unique, persistent identifier
+  gist: text("gist").notNull(), // A brief summary of the requirement or area addressed
+  requirement: text("requirement").notNull(), // The text that details the requirement itself
+  rationale: text("rationale").notNull(), // The reasoning that justifies the requirement
+  priority: text("priority"), // A statement of priority and claim on resources
+  stakeholders: text("stakeholders"), // Parties materially affected by the requirement
+  status: text("status").notNull().default("draft"), // The status of the requirement (draft, reviewed, committed, etc.)
+  owner: text("owner"), // The person responsible for implementing the requirement
+  author: text("author").notNull(), // The person that wrote the requirement
+  revision: int("revision").notNull().default(1), // A version number for the statement
+  date: integer("date", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()), // The date of the most recent revision
+  assumptions: text("assumptions"), // Anything that could cause problems if untrue now or later
+  risks: text("risks"), // Anything that could cause malfunction, delay, or other negative impacts
+  defined: text("defined"), // The definition of a term (better to use a glossary)
+  created_at: integer("created_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+  updated_at: integer("updated_at", { mode: "timestamp" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const architecturalDecisionsProjectIdx = index("architectural_decisions_project_idx").on(architecturalDecisionsTable.project_id);
+export const architecturalDecisionsTagIdx = index("architectural_decisions_tag_idx").on(architecturalDecisionsTable.tag);
+export const architecturalDecisionsStatusIdx = index("architectural_decisions_status_idx").on(architecturalDecisionsTable.status);

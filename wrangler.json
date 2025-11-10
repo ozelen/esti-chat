@@ -6,6 +6,10 @@
     {
       "new_sqlite_classes": ["Chat"],
       "tag": "v1"
+    },
+    {
+      "new_sqlite_classes": ["ArchitectureAgent"],
+      "tag": "v2"
     }
   ],
   "assets": {
@@ -28,8 +32,15 @@
       {
         "class_name": "Chat",
         "name": "Chat"
+      },
+      {
+        "class_name": "ArchitectureAgent",
+        "name": "ArchitectureAgent"
       }
     ]
+  },
+  "ai": {
+    "binding": "AI"
   },
   "observability": {
     "enabled": true

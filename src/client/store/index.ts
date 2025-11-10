@@ -8,6 +8,7 @@ import featuresReducer from "./slices/featuresSlice";
 import requirementsReducer from "./slices/requirementsSlice";
 import qualityAttributeCategoriesReducer from "./slices/qualityAttributeCategoriesSlice";
 import qualityAttributeScenariosReducer from "./slices/qualityAttributeScenariosSlice";
+import changelogsReducer from "./slices/changelogsSlice";
 import { syncAllFromDatabase } from "./slices/syncSlice";
 
 export const store = configureStore({
@@ -21,6 +22,7 @@ export const store = configureStore({
     requirements: requirementsReducer,
     qualityAttributeCategories: qualityAttributeCategoriesReducer,
     qualityAttributeScenarios: qualityAttributeScenariosReducer,
+    changelogs: changelogsReducer,
   },
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware({
@@ -42,6 +44,8 @@ export const store = configureStore({
           "requirements.entities.*.updated_at",
           "qualityAttributeScenarios.entities.*.created_at",
           "qualityAttributeScenarios.entities.*.updated_at",
+          "changelogs.entities.*.created_at",
+          "changelogs.entities.*.updated_at",
         ],
       },
     }),

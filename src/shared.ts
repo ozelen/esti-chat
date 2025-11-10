@@ -3,6 +3,7 @@ export type ChatMessage = {
   content: string;
   user: string;
   role: "user" | "assistant";
+  timestamp?: Date; // Optional timestamp for sorting with changelogs
 };
 
 export type Message =
@@ -12,6 +13,9 @@ export type Message =
       content: string;
       user: string;
       role: "user" | "assistant";
+      selectedProjectId?: number;
+      selectedFeatureId?: number;
+      timestamp?: Date | string; // Can be Date or ISO string (from JSON)
     }
   | {
       type: "update";
@@ -19,6 +23,7 @@ export type Message =
       content: string;
       user: string;
       role: "user" | "assistant";
+      timestamp?: Date | string; // Can be Date or ISO string (from JSON)
     }
   | {
       type: "all";
@@ -32,6 +37,7 @@ export type Message =
       type: "command";
       command: string;
       args: string[];
+      username?: string;
     };
 
 // Database entity types matching the schema
@@ -147,6 +153,20 @@ export type QualityAttributeScenario = {
   updated_at: Date;
 };
 
+export type Changelog = {
+  id: string; // UUID
+  tenant_id: number;
+  entity_type: string; // Project, Feature, User, etc.
+  entity_id: number;
+  by: string; // username who made the change
+  revised_by: string | null; // username who changed status
+  status: "new" | "approved" | "rejected" | "reverted";
+  payload: string; // JSON change delta stored as text
+  previous: string; // JSON snapshot of previous version stored as text
+  created_at: Date;
+  updated_at: Date;
+};
+
 // Complete database state
 export type DatabaseState = {
   users: Record<number, User>;
@@ -158,6 +178,7 @@ export type DatabaseState = {
   requirements: Record<number, Requirement>;
   qualityAttributeCategories: Record<number, QualityAttributeCategory>;
   qualityAttributeScenarios: Record<number, QualityAttributeScenario>;
+  changelogs: Record<string, Changelog>; // Keyed by UUID string
 };
 
 export const names = [

@@ -11,6 +11,7 @@ import {
   AccordionSummary,
   AccordionDetails,
   TextField,
+  Autocomplete,
 } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
@@ -67,6 +68,7 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
           type: "command",
           command: "update_project",
           args: [project.id.toString(), "name", editedName.trim()],
+          username: "User",
         } satisfies Message)
       );
     }
@@ -87,6 +89,7 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
           type: "command",
           command: "update_project",
           args: [project.id.toString(), "description", editedDescription],
+          username: "User",
         } satisfies Message)
       );
     }
@@ -132,34 +135,53 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
       (f) => f.project_id === project.id
     );
     
-    // Separate by type
-    const epics = allFeatures.filter((f) => f.feature_type === "epic");
+    // Separate by type and deduplicate by ID
+    const seenEpicIds = new Set<number>();
+    const epics = allFeatures.filter((f) => {
+      if (f.feature_type === "epic") {
+        if (seenEpicIds.has(f.id)) {
+          console.warn(`[ProjectDetails] Duplicate epic found: id=${f.id}, title="${f.title}"`);
+          return false;
+        }
+        seenEpicIds.add(f.id);
+        return true;
+      }
+      return false;
+    });
     const stories = allFeatures.filter((f) => f.feature_type === "story");
     const tasks = allFeatures.filter((f) => f.feature_type === "task");
 
     // Organize stories under epics
     const storiesByEpic = new Map<number, Feature[]>();
+    const orphanedStories: Feature[] = []; // Stories without a parent
     stories.forEach((story) => {
       if (story.parent_id) {
         if (!storiesByEpic.has(story.parent_id)) {
           storiesByEpic.set(story.parent_id, []);
         }
         storiesByEpic.get(story.parent_id)!.push(story);
+      } else {
+        // Story without a parent - show it as orphaned
+        orphanedStories.push(story);
       }
     });
 
     // Organize tasks under stories
     const tasksByStory = new Map<number, Feature[]>();
+    const orphanedTasks: Feature[] = []; // Tasks without a parent story
     tasks.forEach((task) => {
       if (task.parent_id) {
         if (!tasksByStory.has(task.parent_id)) {
           tasksByStory.set(task.parent_id, []);
         }
         tasksByStory.get(task.parent_id)!.push(task);
+      } else {
+        // Task without a parent - show it as orphaned
+        orphanedTasks.push(task);
       }
     });
 
-    return { epics, storiesByEpic, tasksByStory };
+    return { epics, storiesByEpic, tasksByStory, orphanedStories, orphanedTasks };
   }, [features, project.id]);
 
   // Keep epics expanded if they contain the selected story
@@ -523,7 +545,7 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
           Features
         </Typography>
 
-        {projectFeatures.epics.length === 0 ? (
+        {projectFeatures.epics.length === 0 && projectFeatures.orphanedStories.length === 0 && projectFeatures.orphanedTasks.length === 0 ? (
           <Paper elevation={1} sx={{ p: 3, textAlign: "center" }}>
             <Typography variant="body2" color="text.secondary">
               No features yet. Use /create_feature to create an epic.
@@ -531,6 +553,288 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
           </Paper>
         ) : (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            {/* Show orphaned tasks first (tasks without a parent story) */}
+            {projectFeatures.orphanedTasks.length > 0 && (
+              <Box sx={{ mb: 2 }}>
+                <Typography variant="subtitle2" sx={{ mb: 1, color: "error.main" }}>
+                  Tasks without Story ({projectFeatures.orphanedTasks.length})
+                </Typography>
+                {projectFeatures.orphanedTasks.map((task) => (
+                  <Box
+                    key={task.id}
+                    sx={{
+                      p: 1.5,
+                      mb: 1,
+                      borderLeft: "3px solid",
+                      borderColor: selectedFeature?.id === task.id ? "error.main" : "error.light",
+                      bgcolor: selectedFeature?.id === task.id ? "action.selected" : "background.paper",
+                      cursor: "pointer",
+                      "&:hover": { bgcolor: "action.hover" },
+                    }}
+                    onClick={() => setSelectedFeature(task)}
+                  >
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                      <Chip
+                        label="task"
+                        size="small"
+                        color="error"
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                      <Typography variant="body2" sx={{ flex: 1 }}>
+                        {task.title}
+                      </Typography>
+                      <Autocomplete
+                        size="small"
+                        options={connectedTaskTypes.map(ctt => ctt.taskType)}
+                        getOptionLabel={(option) => option.name}
+                        value={task.task_type_id ? taskTypes[task.task_type_id] || null : null}
+                        onChange={(e, newValue) => {
+                          e.stopPropagation();
+                          if (newValue) {
+                            socket.send(
+                              JSON.stringify({
+                                type: "command",
+                                command: "update_feature",
+                                args: [task.id.toString(), "task_type_id", newValue.id.toString()],
+                                username: "User",
+                              } satisfies Message)
+                            );
+                          } else {
+                            // Clear task type
+                            socket.send(
+                              JSON.stringify({
+                                type: "command",
+                                command: "update_feature",
+                                args: [task.id.toString(), "task_type_id", ""],
+                                username: "User",
+                              } satisfies Message)
+                            );
+                          }
+                        }}
+                        renderInput={(params) => (
+                          <TextField
+                            {...params}
+                            variant="outlined"
+                            size="small"
+                            sx={{ minWidth: 120, maxWidth: 200 }}
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        )}
+                        renderOption={(props, option) => (
+                          <Box component="li" {...props} onClick={(e) => e.stopPropagation()}>
+                            {option.name}
+                          </Box>
+                        )}
+                        sx={{ minWidth: 120, maxWidth: 200 }}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    </Box>
+                  </Box>
+                ))}
+              </Box>
+            )}
+            
+            {/* Show orphaned stories (stories without a parent epic) */}
+            {projectFeatures.orphanedStories.length > 0 && (
+              <Box sx={{ mb: 2 }}>
+                <Typography variant="subtitle2" sx={{ mb: 1, color: "warning.main" }}>
+                  Stories without Epic ({projectFeatures.orphanedStories.length})
+                </Typography>
+                {projectFeatures.orphanedStories.map((story) => {
+                  const storyTasks = projectFeatures.tasksByStory.get(story.id) || [];
+                  const isExpanded = expandedStories.has(story.id) || selectedFeature?.id === story.id ||
+                    (selectedFeature ? storyTasks.some(task => task.id === selectedFeature.id) : false);
+                  
+                  // Get unique task types used by tasks in this story
+                  const storyTaskTypes = new Set<number>();
+                  storyTasks.forEach(task => {
+                    if (task.task_type_id) {
+                      storyTaskTypes.add(task.task_type_id);
+                    }
+                  });
+                  
+                  return (
+                    <Accordion
+                      key={story.id}
+                      expanded={isExpanded}
+                      onChange={(e, isExpanded) => {
+                        // For orphaned stories, use a simpler handler (no epic parent)
+                        if (isExpanded) {
+                          setSelectedFeature(story);
+                          setExpandedStories((prev) => {
+                            const next = new Set([story.id]);
+                            // Keep other stories open if they contain a selected task
+                            const currentSelected = selectedFeature;
+                            projectFeatures.epics.forEach((epic) => {
+                              const otherEpicStories = projectFeatures.storiesByEpic.get(epic.id) || [];
+                              otherEpicStories.forEach((otherStory) => {
+                                if (prev.has(otherStory.id)) {
+                                  const otherTasks = projectFeatures.tasksByStory.get(otherStory.id) || [];
+                                  const hasSelectedTask = currentSelected && otherTasks.some(task => task.id === currentSelected.id);
+                                  if (hasSelectedTask) {
+                                    next.add(otherStory.id);
+                                  }
+                                }
+                              });
+                            });
+                            // Keep other orphaned stories open if they contain a selected task
+                            projectFeatures.orphanedStories.forEach((otherStory) => {
+                              if (otherStory.id !== story.id && prev.has(otherStory.id)) {
+                                const otherTasks = projectFeatures.tasksByStory.get(otherStory.id) || [];
+                                const hasSelectedTask = currentSelected && otherTasks.some(task => task.id === currentSelected.id);
+                                if (hasSelectedTask) {
+                                  next.add(otherStory.id);
+                                }
+                              }
+                            });
+                            return next;
+                          });
+                        } else {
+                          // When collapsing, prevent if a task within this story is selected
+                          const hasSelectedTask = selectedFeature && storyTasks.some(task => task.id === selectedFeature.id);
+                          if (hasSelectedTask) {
+                            return;
+                          }
+                          if (selectedFeature?.id === story.id) {
+                            setSelectedFeature(null);
+                          }
+                          setExpandedStories((prev) => {
+                            const next = new Set(prev);
+                            next.delete(story.id);
+                            return next;
+                          });
+                        }
+                      }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!expandedStories.has(story.id)) {
+                          setSelectedFeature(story);
+                        }
+                      }}
+                      sx={{ mb: 1 }}
+                    >
+                      <AccordionSummary expandIcon={<ExpandMoreIcon />}>
+                        <Box sx={{ display: "flex", alignItems: "center", gap: 1, width: "100%" }}>
+                          <Typography variant="body2" sx={{ flex: 1 }}>
+                            {story.title}
+                          </Typography>
+                          <Chip
+                            label="story"
+                            size="small"
+                            color="secondary"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                          {storyTasks.length > 0 && (
+                            <Chip
+                              label={`${storyTasks.length} task${storyTasks.length !== 1 ? "s" : ""}`}
+                              size="small"
+                              variant="outlined"
+                              onClick={(e) => e.stopPropagation()}
+                            />
+                          )}
+                          {/* Task types used in this story */}
+                          {storyTaskTypes.size > 0 && (
+                            <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+                              {Array.from(storyTaskTypes).map((taskTypeId: number) => {
+                                const taskType = taskTypes[taskTypeId];
+                                return taskType ? (
+                                  <Chip
+                                    key={taskTypeId}
+                                    label={taskType.name}
+                                    size="small"
+                                    variant="outlined"
+                                    sx={{ fontSize: "0.7rem", height: "20px" }}
+                                    onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                                  />
+                                ) : null;
+                              })}
+                            </Box>
+                          )}
+                        </Box>
+                      </AccordionSummary>
+                      <AccordionDetails>
+                        <Box sx={{ pl: 2 }}>
+                          {storyTasks.length === 0 ? (
+                            <Typography variant="body2" color="text.secondary">
+                              No tasks yet. Use /create_feature to add tasks to this story.
+                            </Typography>
+                          ) : (
+                            storyTasks.map((task) => (
+                              <Box
+                                key={task.id}
+                                sx={{
+                                  p: 1,
+                                  mb: 1,
+                                  borderLeft: "2px solid",
+                                  borderColor: selectedFeature?.id === task.id ? "primary.main" : "divider",
+                                  cursor: "pointer",
+                                  "&:hover": { bgcolor: "action.hover" },
+                                }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setSelectedFeature(task);
+                                }}
+                              >
+                                <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+                                  <Typography variant="body2" sx={{ flex: 1 }}>{task.title}</Typography>
+                                  <Autocomplete
+                                    size="small"
+                                    options={connectedTaskTypes.map(ctt => ctt.taskType)}
+                                    getOptionLabel={(option) => option.name}
+                                    value={task.task_type_id ? taskTypes[task.task_type_id] || null : null}
+                                    onChange={(e, newValue) => {
+                                      e.stopPropagation();
+                                      if (newValue) {
+                                        socket.send(
+                                          JSON.stringify({
+                                            type: "command",
+                                            command: "update_feature",
+                                            args: [task.id.toString(), "task_type_id", newValue.id.toString()],
+                                            username: "User",
+                                          } satisfies Message)
+                                        );
+                                      } else {
+                                        // Clear task type
+                                        socket.send(
+                                          JSON.stringify({
+                                            type: "command",
+                                            command: "update_feature",
+                                            args: [task.id.toString(), "task_type_id", ""],
+                                            username: "User",
+                                          } satisfies Message)
+                                        );
+                                      }
+                                    }}
+                                    renderInput={(params) => (
+                                      <TextField
+                                        {...params}
+                                        variant="outlined"
+                                        size="small"
+                                        sx={{ minWidth: 120, maxWidth: 200 }}
+                                        onClick={(e) => e.stopPropagation()}
+                                      />
+                                    )}
+                                    renderOption={(props, option) => (
+                                      <Box component="li" {...props} onClick={(e) => e.stopPropagation()}>
+                                        {option.name}
+                                      </Box>
+                                    )}
+                                    sx={{ minWidth: 120, maxWidth: 200 }}
+                                    onClick={(e) => e.stopPropagation()}
+                                  />
+                                </Box>
+                              </Box>
+                            ))
+                          )}
+                        </Box>
+                      </AccordionDetails>
+                    </Accordion>
+                  );
+                })}
+              </Box>
+            )}
+            
+            {/* Show epics */}
             {projectFeatures.epics.map((epic) => {
               const epicStories = projectFeatures.storiesByEpic.get(epic.id) || [];
               // Epic is expanded if:
@@ -650,6 +954,14 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
                               acc[task.status] = (acc[task.status] || 0) + 1;
                               return acc;
                             }, {} as Record<string, number>);
+                            
+                            // Get unique task types used by tasks in this story
+                            const storyTaskTypes = new Set<number>();
+                            storyTasks.forEach(task => {
+                              if (task.task_type_id) {
+                                storyTaskTypes.add(task.task_type_id);
+                              }
+                            });
 
                             return (
                               <Accordion
@@ -706,6 +1018,24 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
                                         ))}
                                       </Box>
                                     )}
+                                    {/* Task types used in this story */}
+                                    {storyTaskTypes.size > 0 && (
+                                      <Box sx={{ display: "flex", gap: 0.5, ml: 1, flexWrap: "wrap" }}>
+                                        {Array.from(storyTaskTypes).map((taskTypeId: number) => {
+                                          const taskType = taskTypes[taskTypeId];
+                                          return taskType ? (
+                                            <Chip
+                                              key={taskTypeId}
+                                              label={taskType.name}
+                                              size="small"
+                                              variant="outlined"
+                                              sx={{ fontSize: "0.7rem", height: "20px" }}
+                                              onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                                            />
+                                          ) : null;
+                                        })}
+                                      </Box>
+                                    )}
                                   </Box>
                                 </AccordionSummary>
                                 <AccordionDetails onClick={(e) => e.stopPropagation()}>
@@ -754,10 +1084,49 @@ export function ProjectDetails({ project, onBack, room }: ProjectDetailsProps) {
                                             <Typography variant="body2" sx={{ flex: 1 }}>
                                               {task.title}
                                             </Typography>
-                                            <Chip
-                                              label={task.status}
+                                            <Autocomplete
                                               size="small"
-                                              color={getStatusColor(task.status)}
+                                              options={connectedTaskTypes.map(ctt => ctt.taskType)}
+                                              getOptionLabel={(option) => option.name}
+                                              value={task.task_type_id ? taskTypes[task.task_type_id] || null : null}
+                                              onChange={(e, newValue) => {
+                                                e.stopPropagation();
+                                                if (newValue) {
+                                                  socket.send(
+                                                    JSON.stringify({
+                                                      type: "command",
+                                                      command: "update_feature",
+                                                      args: [task.id.toString(), "task_type_id", newValue.id.toString()],
+                                                      username: "User",
+                                                    } satisfies Message)
+                                                  );
+                                                } else {
+                                                  // Clear task type
+                                                  socket.send(
+                                                    JSON.stringify({
+                                                      type: "command",
+                                                      command: "update_feature",
+                                                      args: [task.id.toString(), "task_type_id", ""],
+                                                      username: "User",
+                                                    } satisfies Message)
+                                                  );
+                                                }
+                                              }}
+                                              renderInput={(params) => (
+                                                <TextField
+                                                  {...params}
+                                                  variant="outlined"
+                                                  size="small"
+                                                  sx={{ minWidth: 120, maxWidth: 200 }}
+                                                  onClick={(e) => e.stopPropagation()}
+                                                />
+                                              )}
+                                              renderOption={(props, option) => (
+                                                <Box component="li" {...props} onClick={(e) => e.stopPropagation()}>
+                                                  {option.name}
+                                                </Box>
+                                              )}
+                                              sx={{ minWidth: 120, maxWidth: 200 }}
                                               onClick={(e) => e.stopPropagation()}
                                             />
                                             {task.description && (

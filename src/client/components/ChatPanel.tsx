@@ -20,8 +20,11 @@ import {
 import SendIcon from "@mui/icons-material/Send";
 import LightModeIcon from "@mui/icons-material/LightMode";
 import DarkModeIcon from "@mui/icons-material/DarkMode";
+import CheckCircleIcon from "@mui/icons-material/CheckCircle";
+import CancelIcon from "@mui/icons-material/Cancel";
+import UndoIcon from "@mui/icons-material/Undo";
 import { nanoid } from "nanoid";
-import { names, type ChatMessage, type Message } from "../../shared";
+import { names, type ChatMessage, type Message, type Changelog } from "../../shared";
 import { store } from "../store";
 import { syncAllFromDatabase } from "../store/slices/syncSlice";
 import { useThemeMode } from "../contexts/ThemeContext";
@@ -32,6 +35,9 @@ import {
   type Command,
 } from "../utils/commands";
 import { useSelection } from "../contexts/SelectionContext";
+import { useSelector } from "react-redux";
+import { RootState } from "../store";
+import { Chip, ListItemSecondaryAction } from "@mui/material";
 
 interface ChatPanelProps {
   room: string;
@@ -44,10 +50,13 @@ export function ChatPanel({ room }: ChatPanelProps) {
   const [commandSuggestions, setCommandSuggestions] = useState<Command[]>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [selectedSuggestionIndex, setSelectedSuggestionIndex] = useState(0);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const suggestionsRef = useRef<HTMLDivElement>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const { mode, toggleMode } = useThemeMode();
   const { selectedProject, selectedFeature } = useSelection();
+  const changelogs = useSelector((state: RootState) => state.changelogs.entities);
 
   const socket = usePartySocket({
     party: "chat",
@@ -64,6 +73,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
               content: message.content,
               user: message.user,
               role: message.role,
+              timestamp: message.timestamp ? (typeof message.timestamp === 'string' ? new Date(message.timestamp) : message.timestamp) : new Date(),
             },
           ]);
         } else {
@@ -75,6 +85,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
                 content: message.content,
                 user: message.user,
                 role: message.role,
+                timestamp: message.timestamp ? (typeof message.timestamp === 'string' ? new Date(message.timestamp) : message.timestamp) : new Date(), // Preserve timestamp if available
               })
               .concat(messages.slice(foundIndex + 1));
           });
@@ -88,13 +99,18 @@ export function ChatPanel({ room }: ChatPanelProps) {
                   content: message.content,
                   user: message.user,
                   role: message.role,
+                  timestamp: message.timestamp ? (typeof message.timestamp === 'string' ? new Date(message.timestamp) : message.timestamp) : (m.timestamp || new Date()), // Preserve timestamp
                 }
               : m,
           ),
         );
       } else if (message.type === "db_sync") {
         // Sync Redux store with database state
+        console.log("[Client] Received db_sync message, syncing Redux store");
+        console.log("[Client] Features count before sync:", Object.keys(store.getState().features.entities).length);
         store.dispatch(syncAllFromDatabase(message.data));
+        console.log("[Client] Features count after sync:", Object.keys(store.getState().features.entities).length);
+        console.log("[Client] Features in sync:", Object.values(message.data.features).map(f => `"${f.title}" (id=${f.id})`).join(", "));
       } else if (message.type === "all") {
         setMessages(message.messages || []);
       }
@@ -107,7 +123,86 @@ export function ChatPanel({ room }: ChatPanelProps) {
     [selectedProject, selectedFeature]
   );
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  // Combine messages and changelogs, sorted by creation time
+  const combinedMessages = React.useMemo(() => {
+    // Get all changelog timestamps to find the time range
+    const changelogTimestamps = Object.values(changelogs).map(c => new Date(c.created_at).getTime());
+    const minChangelogTime = changelogTimestamps.length > 0 ? Math.min(...changelogTimestamps) : Date.now();
+    const maxChangelogTime = changelogTimestamps.length > 0 ? Math.max(...changelogTimestamps) : Date.now();
+    
+    // Convert messages to unified format with timestamp
+    // Use message timestamp if available, otherwise use current time (messages are in chronological order)
+    const messageItems = messages.map((msg, index) => ({
+      id: msg.id,
+      type: "message" as const,
+      user: msg.user,
+      content: msg.content,
+      role: msg.role,
+      // Use message timestamp if available, otherwise use a timestamp based on order
+      timestamp: msg.timestamp || new Date(Date.now() - (messages.length - index) * 1000),
+      isChangelog: false,
+    }));
+
+    // Convert changelogs to unified format
+    const changelogItems = Object.values(changelogs).map(changelog => {
+      // Parse payload to get change details
+      let changeText = "";
+      try {
+        const payload = JSON.parse(changelog.payload);
+        if (payload.name) {
+          changeText = `name: ${payload.name}`;
+        } else if (payload.description !== undefined) {
+          changeText = `description: ${payload.description}`;
+        } else if (payload.title) {
+          changeText = `title: ${payload.title}`;
+        } else if (payload._deleted) {
+          changeText = "deleted";
+        } else {
+          changeText = JSON.stringify(payload);
+        }
+      } catch {
+        changeText = changelog.payload;
+      }
+
+      // Format message based on status
+      let messageContent = "";
+      if (changelog.status === "new") {
+        messageContent = `${changelog.by} ${changelog.entity_type === "Project" ? "added" : "created"} ${changelog.entity_type} ${changeText}`;
+      } else if (changelog.status === "approved") {
+        messageContent = `${changelog.by} changed ${changelog.entity_type} ${changeText}`;
+      } else {
+        messageContent = `${changelog.by} ${changelog.status} ${changelog.entity_type} ${changeText}`;
+      }
+
+      return {
+        id: `changelog-${changelog.id}`,
+        type: "changelog" as const,
+        user: changelog.by,
+        content: messageContent,
+        role: "assistant" as const,
+        timestamp: new Date(changelog.created_at),
+        isChangelog: true,
+        changelog, // Keep reference to original changelog for actions
+      };
+    });
+
+    // Combine and sort by timestamp (oldest first)
+    return [...messageItems, ...changelogItems].sort((a, b) => 
+      a.timestamp.getTime() - b.timestamp.getTime()
+    );
+  }, [messages, changelogs]);
+
+  // Auto-scroll to bottom when messages change
+  React.useEffect(() => {
+    if (messagesContainerRef.current) {
+      messagesContainerRef.current.scrollTo({
+        top: messagesContainerRef.current.scrollHeight,
+        behavior: "smooth",
+      });
+    }
+  }, [combinedMessages]);
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const value = e.target.value;
     setInputValue(value);
 
@@ -130,7 +225,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
     inputRef.current?.focus();
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (showSuggestions && commandSuggestions.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -146,6 +241,10 @@ export function ChatPanel({ room }: ChatPanelProps) {
       } else if (e.key === "Escape") {
         setShowSuggestions(false);
       }
+    } else if (e.key === "Enter" && !e.shiftKey) {
+      // Submit on Enter (without Shift), allow new lines with Shift+Enter
+      e.preventDefault();
+      handleSubmit(e as any);
     }
   };
 
@@ -181,6 +280,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
             type: "command",
             command: "create_project",
             args: [projectName],
+            username: name,
           } satisfies Message),
         );
 
@@ -215,6 +315,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
             type: "command",
             command: "delete_project",
             args: [projectName],
+            username: name,
           } satisfies Message),
         );
 
@@ -263,6 +364,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
             type: "command",
             command: "create_feature",
             args: [featureTitle, selectedProject.id.toString(), "epic"],
+            username: name,
           } satisfies Message),
         );
 
@@ -324,6 +426,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
               "story",
               selectedFeature.id.toString(),
             ],
+            username: name,
           } satisfies Message),
         );
 
@@ -432,6 +535,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
             type: "command",
             command: "add_task_type",
             args: [taskTypeName, selectedProject.id.toString()],
+            username: name,
           } satisfies Message),
         );
 
@@ -467,14 +571,35 @@ export function ChatPanel({ room }: ChatPanelProps) {
     };
     setMessages((messages) => [...messages, chatMessage]);
 
-    socket.send(
-      JSON.stringify({
-        type: "add",
-        ...chatMessage,
-      } satisfies Message),
-    );
+    const messageToSend = {
+      type: "add" as const,
+      ...chatMessage,
+      selectedProjectId: selectedProject?.id,
+      selectedFeatureId: selectedFeature?.id,
+    };
+    
+    // Log for debugging
+    console.log("[ChatPanel] Sending message with context:", {
+      selectedProjectId: selectedProject?.id,
+      selectedProjectName: selectedProject?.name,
+      selectedFeatureId: selectedFeature?.id,
+    });
+    
+    socket.send(JSON.stringify(messageToSend satisfies Message));
 
     setInputValue("");
+  };
+
+  // Handle changelog actions
+  const handleChangelogAction = (changelogId: string, action: "approve" | "reject" | "revert") => {
+    socket.send(
+      JSON.stringify({
+        type: "command",
+        command: action === "revert" ? "revert_changelog" : "update_changelog_status",
+        args: [changelogId, action === "approve" ? "approved" : action === "reject" ? "rejected" : "reverted"],
+        username: name,
+      } satisfies Message),
+    );
   };
 
   return (
@@ -510,6 +635,7 @@ export function ChatPanel({ room }: ChatPanelProps) {
 
       {/* Messages List */}
       <Box
+        ref={messagesContainerRef}
         sx={{
           flex: 1,
           overflow: "auto",
@@ -517,8 +643,8 @@ export function ChatPanel({ room }: ChatPanelProps) {
         }}
       >
         <List>
-          {(messages || []).map((message) => (
-            <ListItem key={message.id} alignItems="flex-start" sx={{ py: 2 }}>
+          {combinedMessages.map((item) => (
+            <ListItem key={item.id} alignItems="flex-start" sx={{ py: 2 }}>
               <ListItemText
                 primary={
                   <Typography 
@@ -526,21 +652,61 @@ export function ChatPanel({ room }: ChatPanelProps) {
                     color="primary"
                     sx={{ fontSize: "1.1rem", fontWeight: 600, mb: 0.75 }}
                   >
-                    {message.user}
+                    {item.user}
                   </Typography>
                 }
                 secondary={
-                  <Typography 
-                    variant="body1" 
-                    color="text.primary"
-                    sx={{ fontSize: "1.05rem", lineHeight: 1.6 }}
-                  >
-                    {message.content}
-                  </Typography>
+                  <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
+                    <Typography 
+                      variant="body1" 
+                      color="text.primary"
+                      sx={{ fontSize: "1.05rem", lineHeight: 1.6 }}
+                    >
+                      {item.content}
+                    </Typography>
+                    {item.isChangelog && item.type === "changelog" && (
+                      <>
+                        {item.changelog.status === "new" && (
+                          <>
+                            <IconButton
+                              size="small"
+                              color="success"
+                              onClick={() => handleChangelogAction(item.changelog.id, "approve")}
+                              title="Accept"
+                              sx={{ ml: "auto" }}
+                            >
+                              <CheckCircleIcon fontSize="small" />
+                            </IconButton>
+                            <IconButton
+                              size="small"
+                              color="error"
+                              onClick={() => handleChangelogAction(item.changelog.id, "reject")}
+                              title="Reject"
+                            >
+                              <CancelIcon fontSize="small" />
+                            </IconButton>
+                          </>
+                        )}
+                        {item.changelog.status === "approved" && (
+                          <IconButton
+                            size="small"
+                            color="warning"
+                            onClick={() => handleChangelogAction(item.changelog.id, "revert")}
+                            title="Revert"
+                            sx={{ ml: "auto" }}
+                          >
+                            <UndoIcon fontSize="small" />
+                          </IconButton>
+                        )}
+                      </>
+                    )}
+                  </Box>
                 }
               />
             </ListItem>
           ))}
+          
+          <div ref={messagesEndRef} />
         </List>
       </Box>
 
@@ -553,60 +719,64 @@ export function ChatPanel({ room }: ChatPanelProps) {
             <TextField
               inputRef={inputRef}
               fullWidth
-              size="medium"
+              multiline
+              minRows={1}
+              maxRows={10}
               placeholder={`Hello ${name}! Type "/" for commands...`}
               value={inputValue}
               onChange={handleInputChange}
               onKeyDown={handleKeyDown}
               autoComplete="off"
               variant="outlined"
-            sx={(theme) => ({
-              "& .MuiOutlinedInput-root": {
-                backgroundColor: theme.palette.mode === "dark" 
-                  ? theme.palette.grey[800] 
-                  : theme.palette.background.paper,
-                "& fieldset": {
-                  borderColor: theme.palette.divider,
-                },
-                "&:hover": {
+              sx={(theme) => ({
+                "& .MuiOutlinedInput-root": {
                   backgroundColor: theme.palette.mode === "dark" 
                     ? theme.palette.grey[800] 
                     : theme.palette.background.paper,
                   "& fieldset": {
                     borderColor: theme.palette.divider,
                   },
-                },
-                "&.Mui-focused": {
-                  backgroundColor: theme.palette.mode === "dark" 
-                    ? theme.palette.grey[800] 
-                    : theme.palette.background.paper,
-                  "& fieldset": {
-                    borderColor: theme.palette.primary.main,
+                  "&:hover": {
+                    backgroundColor: theme.palette.mode === "dark" 
+                      ? theme.palette.grey[800] 
+                      : theme.palette.background.paper,
+                    "& fieldset": {
+                      borderColor: theme.palette.divider,
+                    },
+                  },
+                  "&.Mui-focused": {
+                    backgroundColor: theme.palette.mode === "dark" 
+                      ? theme.palette.grey[800] 
+                      : theme.palette.background.paper,
+                    "& fieldset": {
+                      borderColor: theme.palette.primary.main,
+                    },
                   },
                 },
-              },
-              "& .MuiOutlinedInput-input": {
-                fontSize: "1.1rem",
-                padding: "12px 14px",
-                color: theme.palette.text.primary,
-                backgroundColor: "transparent",
-                "&::placeholder": {
-                  color: theme.palette.text.secondary,
-                  opacity: 1,
+                "& .MuiOutlinedInput-input": {
+                  fontSize: "1.1rem",
+                  padding: "12px 14px",
+                  color: theme.palette.text.primary,
+                  backgroundColor: "transparent",
+                  resize: "vertical",
+                  "&::placeholder": {
+                    color: theme.palette.text.secondary,
+                    opacity: 1,
+                  },
                 },
-              },
-              "& .MuiInputBase-input": {
-                fontSize: "1.1rem",
-                padding: "12px 14px",
-                color: theme.palette.text.primary,
-                backgroundColor: "transparent !important",
-                "&::placeholder": {
-                  color: theme.palette.text.secondary,
-                  opacity: 1,
+                "& .MuiInputBase-input": {
+                  fontSize: "1.1rem",
+                  padding: "12px 14px",
+                  color: theme.palette.text.primary,
+                  backgroundColor: "transparent !important",
+                  resize: "vertical",
+                  "&::placeholder": {
+                    color: theme.palette.text.secondary,
+                    opacity: 1,
+                  },
                 },
-              },
-            })}
-          />
+              })}
+            />
           {/* Command Suggestions */}
           <Popper
             open={showSuggestions && commandSuggestions.length > 0}
